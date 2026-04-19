@@ -1,4 +1,4 @@
-// Go KMIP client demo — creates keys, encrypts, decrypts on a loop.
+// Go KMIP client demo — creates keys, activates, fetches on a loop.
 package main
 
 import (
@@ -30,7 +30,6 @@ func main() {
 			CACert:     caFile,
 		})
 		if err == nil {
-			// Test the connection.
 			_, locErr := c.Locate("test-connectivity")
 			if locErr == nil {
 				client = c
@@ -48,7 +47,7 @@ func main() {
 
 	log.Println("[Go Client] Connected!")
 
-	// Create a key.
+	// Create and activate a key.
 	keyName := fmt.Sprintf("go-demo-key-%d", time.Now().Unix())
 	created, err := client.Create(keyName, kmip.AlgorithmAES, 256)
 	if err != nil {
@@ -56,7 +55,13 @@ func main() {
 	}
 	log.Printf("[Go Client] Created AES-256 key: UID=%s name=%s", created.UniqueIdentifier, keyName)
 
-	// Loop: fetch key, show material, sleep.
+	if err := client.Activate(created.UniqueIdentifier); err != nil {
+		log.Printf("[Go Client] Activate error: %v", err)
+	} else {
+		log.Printf("[Go Client] Activated key UID=%s", created.UniqueIdentifier)
+	}
+
+	// Loop: fetch key, create + activate more, sleep.
 	for {
 		material, err := client.FetchKey(keyName)
 		if err != nil {
@@ -66,13 +71,18 @@ func main() {
 				keyName, len(material), hex.EncodeToString(material)[:16])
 		}
 
-		// Create another key to show activity.
+		// Create and activate a temp key.
 		tempName := fmt.Sprintf("go-temp-%d", time.Now().UnixMilli())
 		temp, err := client.Create(tempName, kmip.AlgorithmAES, 128)
 		if err != nil {
 			log.Printf("[Go Client] Create temp key error: %v", err)
 		} else {
 			log.Printf("[Go Client] Created temp key: UID=%s", temp.UniqueIdentifier)
+			if err := client.Activate(temp.UniqueIdentifier); err != nil {
+				log.Printf("[Go Client] Activate temp error: %v", err)
+			} else {
+				log.Printf("[Go Client] Activated temp key UID=%s", temp.UniqueIdentifier)
+			}
 		}
 
 		time.Sleep(20 * time.Second)

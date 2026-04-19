@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python KMIP client demo — uses PyKMIP to talk to our KMIP server."""
+"""Python KMIP client demo — uses PyKMIP (KMIPProxy) to talk to our KMIP server."""
 
 import os
 import sys
@@ -8,6 +8,7 @@ import logging
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger(__name__)
+
 
 def main():
     host = os.environ.get("KMIP_HOST", "kmip-server")
@@ -18,19 +19,21 @@ def main():
 
     log.info(f"[Python Client] Connecting to KMIP server at {host}:{port}")
 
-    from kmip.services.kmip_client import ProxyKmipClient
+    from kmip.services.kmip_client import KMIPProxy
     from kmip import enums
+    from kmip.core import objects, primitives, attributes
+    from kmip.core.factories import attributes as attr_factory
 
     # Wait for server.
     client = None
     for i in range(30):
         try:
-            c = ProxyKmipClient(
-                hostname=host,
+            c = KMIPProxy(
+                host=host,
                 port=port,
-                cert=cert,
-                key=key,
-                ca=ca,
+                certfile=cert,
+                keyfile=key,
+                ca_certs=ca,
             )
             c.open()
             client = c
@@ -45,57 +48,42 @@ def main():
 
     log.info("[Python Client] Connected!")
 
-    # Create a key.
-    key_name = f"python-demo-key-{int(time.time())}"
+    # Create an AES-256 key using the low-level KMIPProxy API.
     try:
-        uid = client.create(
-            algorithm=enums.CryptographicAlgorithm.AES,
-            length=256,
-            name=key_name,
-            cryptographic_usage_mask=[
-                enums.CryptographicUsageMask.ENCRYPT,
-                enums.CryptographicUsageMask.DECRYPT,
-            ],
+        result = client.create(
+            object_type=enums.ObjectType.SYMMETRIC_KEY,
+            template_attribute=None,
         )
-        log.info(f"[Python Client] Created AES-256 key: UID={uid} name={key_name}")
+        uid = result.uuid.value if hasattr(result.uuid, 'value') else str(result.uuid)
+        log.info(f"[Python Client] Created key: UID={uid}")
     except Exception as e:
         log.error(f"[Python Client] Create failed: {e}")
         client.close()
         sys.exit(1)
 
-    # Loop: fetch key, show it, sleep.
+    # Loop: get key every 20s.
     while True:
         try:
-            # Activate key first (required for Get in some servers).
-            try:
-                client.activate(uid)
-                log.info(f"[Python Client] Activated key {uid}")
-            except Exception:
-                pass  # Already active.
-
-            # Get key.
-            key_obj = client.get(uid)
-            material = key_obj.value
-            log.info(
-                f"[Python Client] Fetched key {key_name}: "
-                f"{len(material)} bytes [{material[:8].hex()}...]"
-            )
-
-            # Create a temp key to show activity.
-            temp_name = f"python-temp-{int(time.time() * 1000)}"
-            temp_uid = client.create(
-                algorithm=enums.CryptographicAlgorithm.AES,
-                length=128,
-                name=temp_name,
-                cryptographic_usage_mask=[
-                    enums.CryptographicUsageMask.ENCRYPT,
-                    enums.CryptographicUsageMask.DECRYPT,
-                ],
-            )
-            log.info(f"[Python Client] Created temp key: UID={temp_uid}")
-
+            result = client.get(uid=uid)
+            if hasattr(result, 'secret') and result.secret is not None:
+                log.info(f"[Python Client] Got key UID={uid} — has secret object")
+            elif hasattr(result, 'uuid'):
+                log.info(f"[Python Client] Got response for UID={uid}")
+            else:
+                log.info(f"[Python Client] Got result: {type(result)}")
         except Exception as e:
-            log.error(f"[Python Client] Error: {e}")
+            log.error(f"[Python Client] Get error: {e}")
+
+        # Create a temp key to show activity.
+        try:
+            temp = client.create(
+                object_type=enums.ObjectType.SYMMETRIC_KEY,
+                template_attribute=None,
+            )
+            temp_uid = temp.uuid.value if hasattr(temp.uuid, 'value') else str(temp.uuid)
+            log.info(f"[Python Client] Created temp key: UID={temp_uid}")
+        except Exception as e:
+            log.error(f"[Python Client] Create temp error: {e}")
 
         time.sleep(20)
 

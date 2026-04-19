@@ -1,0 +1,46 @@
+services:
+  # Generate fresh mTLS certificates
+  certs:
+    image: alpine/openssl
+    command: sh /scripts/generate-certs.sh
+    volumes:
+      - certs:/certs
+      - ./scripts:/scripts:ro
+
+  # KMIP Server — key management with REST API + management UI
+  kmip-server:
+    build:
+      context: ../../
+      dockerfile: kmip-server-go/Dockerfile
+    ports:
+      - "5696:5696"   # KMIP (TTLV/mTLS)
+      - "8200:8200"   # REST API + Management UI
+    volumes:
+      - certs:/certs:ro
+      - kmip-data:/data
+    command: >
+      --cert /certs/server.pem
+      --key /certs/server-key.pem
+      --ca /certs/ca.pem
+      --host 0.0.0.0
+      --port 5696
+      --api-port 8200
+      --storage sqlite
+      --db /data/kmip.db
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+
+  # Seed some demo keys
+  seed:
+    image: curlimages/curl
+    depends_on:
+      - kmip-server
+    entrypoint: sh
+    command: /scripts/seed.sh
+    volumes:
+      - ./scripts:/scripts:ro
+
+volumes:
+  certs:
+  kmip-data:

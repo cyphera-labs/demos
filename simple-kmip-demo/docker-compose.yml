@@ -1,0 +1,51 @@
+services:
+  # Step 1: Generate mTLS certificates
+  certs:
+    image: alpine/openssl
+    command: sh /scripts/generate-certs.sh
+    volumes:
+      - certs:/certs
+      - ./scripts:/scripts:ro
+
+  # Step 2: KMIP Server (our Go server)
+  kmip-server:
+    build:
+      context: ../../
+      dockerfile: kmip-server-go/Dockerfile
+    ports:
+      - "5696:5696"
+      - "8200:8200"
+    volumes:
+      - certs:/certs:ro
+    command: >
+      --cert /certs/server.pem
+      --key /certs/server-key.pem
+      --ca /certs/ca.pem
+      --storage memory
+      --api-port 8200
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+
+  # Step 3a: Go client (our kmip-go library)
+  go-client:
+    build: ./go-client
+    volumes:
+      - certs:/certs:ro
+    environment:
+      KMIP_HOST: kmip-server
+    depends_on:
+      - kmip-server
+
+  # Step 3b: Python client (PyKMIP — the existing open source client)
+  python-client:
+    build: ./python-client
+    volumes:
+      - certs:/certs:ro
+    environment:
+      KMIP_HOST: kmip-server
+    depends_on:
+      - kmip-server
+
+volumes:
+  certs:

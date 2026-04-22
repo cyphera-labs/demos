@@ -1,0 +1,73 @@
+services:
+  # Step 1: Generate a self-contained PKI (demo CA + server + mongo client).
+  certs:
+    image: alpine
+    command: sh -c "apk add --quiet openssl && sh /scripts/generate-certs.sh"
+    volumes:
+      - certs:/certs
+      - ./scripts:/scripts:ro
+
+  # Step 2a: Pre-chown the KMIP data volume so the nonroot server (UID 65532
+  # in cgr.dev/chainguard/static) can write its SQLite DB. Also prep the
+  # Mongo data dir for UID 1001 (Percona mongod user).
+  kmip-init:
+    image: alpine
+    command: sh -c "chown -R 65532:65532 /kmip-data && chmod 700 /kmip-data && chown -R 1001:1001 /mongo-data && chmod 700 /mongo-data"
+    volumes:
+      - kmip_data:/kmip-data
+      - mongo_data:/mongo-data
+
+  # Step 2b: Cyphera KMIP server. Built from the kmip-server-go Dockerfile in
+  # the parent repo so no vendor software is required.
+  kmip:
+    build:
+      context: ../../
+      dockerfile: kmip-server-go/Dockerfile
+    container_name: kmip-server
+    ports:
+      - "5696:5696"
+    volumes:
+      - certs:/certs:ro
+      - kmip_data:/data
+    command: >
+      --cert /certs/server.pem
+      --key /certs/server-key.pem
+      --ca /certs/ca.pem
+      --storage sqlite
+      --db /data/kmip.db
+      --api-port 0
+    depends_on:
+      certs:
+        condition: service_completed_successfully
+      kmip-init:
+        condition: service_completed_successfully
+
+  # Step 2c: Block Mongo from starting until the KMIP TLS port is open.
+  # The chainguard/static base image has no shell, so we use a small
+  # external container to do the TCP probe.
+  kmip-wait:
+    image: alpine
+    command: sh -c "until nc -z kmip 5696; do sleep 1; done; echo 'kmip is up'"
+    depends_on:
+      kmip:
+        condition: service_started
+
+  # Step 3: Percona MongoDB configured for KMIP-based encryption-at-rest.
+  mongo:
+    image: percona/percona-server-mongodb:8.0
+    container_name: kmip-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - ./mongo/mongod.conf:/etc/mongod.conf:ro
+      - certs:/certs:ro
+      - mongo_data:/data/db
+    command: ["mongod", "--config", "/etc/mongod.conf"]
+    depends_on:
+      kmip-wait:
+        condition: service_completed_successfully
+
+volumes:
+  certs:
+  kmip_data:
+  mongo_data:
